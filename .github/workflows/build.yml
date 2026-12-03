@@ -35,11 +35,8 @@ jobs:
       - name: Write MainActivity
         run: |
           mkdir -p android/app/src/main/kotlin/com/tuyu/tuyu
-          python3 - <<'PY'
-          kt = open('/tmp/MainActivity.kt.txt', encoding='utf-8').read()
-          open('android/app/src/main/kotlin/com/tuyu/tuyu/MainActivity.kt', 'w', encoding='utf-8').write(kt)
-          print('ok')
-          PY
+          cp tool/MainActivity.kt android/app/src/main/kotlin/com/tuyu/tuyu/MainActivity.kt
+          head -3 android/app/src/main/kotlin/com/tuyu/tuyu/MainActivity.kt
 
       - name: Patch manifest
         run: |
