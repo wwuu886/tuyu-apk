@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -28,9 +28,30 @@ jobs:
 
       - name: Fetch web bundle
         run: |
-          mkdir -p assets/web
-          curl -fL --retry 3 -o assets/web/index.html "https://aka.doubaocdn.com/s/VgAJe6U8Ur"
+          mkdir -p assets/web/vendor assets/web/ort assets/web/models/rmbg/onnx assets/web/tfmodel/bodypix
+          curl -fL --retry 3 -o assets/web/index.html "https://aka.doubaocdn.com/s/RhVklCVuxw"
           ls -lh assets/web/index.html
+
+      - name: Fetch cut models
+        run: |
+          set -e
+          J="https://cdn.jsdelivr.net/npm"
+          curl -fL --retry 3 -o assets/web/vendor/transformers.min.js "$J/@huggingface/transformers@3.5.2/dist/transformers.min.js"
+          curl -fL --retry 3 -o assets/web/vendor/tf.min.js "$J/@tensorflow/tfjs@3.21.0/dist/tf.min.js"
+          curl -fL --retry 3 -o assets/web/vendor/body-pix.min.js "$J/@tensorflow-models/body-pix@2.2.0/dist/body-pix.min.js"
+          D="$J/@huggingface/transformers@3.5.2/dist"
+          curl -fL --retry 3 -o assets/web/ort/ort-wasm-simd-threaded.jsep.mjs "$D/ort-wasm-simd-threaded.jsep.mjs"
+          curl -fL --retry 3 -o assets/web/ort/ort-wasm-simd-threaded.jsep.wasm "$D/ort-wasm-simd-threaded.jsep.wasm"
+          H="https://huggingface.co/briaai/RMBG-1.4/resolve/main"
+          curl -fL --retry 3 -o assets/web/models/rmbg/config.json "$H/config.json"
+          curl -fL --retry 3 -o assets/web/models/rmbg/preprocessor_config.json "$H/preprocessor_config.json"
+          curl -fL --retry 3 -o assets/web/models/rmbg/onnx/model_quantized.onnx "$H/onnx/model_quantized.onnx"
+          B="https://storage.googleapis.com/tfjs-models/savedmodel/bodypix/mobilenet/float/075"
+          curl -fL --retry 3 -o assets/web/tfmodel/bodypix/model-stride16.json "$B/model-stride16.json"
+          curl -fL --retry 3 -o assets/web/tfmodel/bodypix/group1-shard1of2.bin "$B/group1-shard1of2.bin"
+          curl -fL --retry 3 -o assets/web/tfmodel/bodypix/group1-shard2of2.bin "$B/group1-shard2of2.bin"
+          du -sh assets/web
+          find assets/web -type f -printf '%10s  %p\n' | sort -rn | head -6
 
       - name: Scaffold android project
         run: flutter create --platforms=android --project-name tuyu --org com.tuyu .
@@ -38,8 +59,79 @@ jobs:
       - name: Write MainActivity
         run: |
           mkdir -p android/app/src/main/kotlin/com/tuyu/tuyu
-          cp tool/MainActivity.kt android/app/src/main/kotlin/com/tuyu/tuyu/MainActivity.kt
-          head -3 android/app/src/main/kotlin/com/tuyu/tuyu/MainActivity.kt
+          python3 - <<'PY'
+          kt = """package com.tuyu.tuyu
+
+          import android.content.ContentValues
+          import android.os.Build
+          import android.os.Environment
+          import android.provider.MediaStore
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+          import java.io.FileOutputStream
+
+          class MainActivity : FlutterActivity() {
+              private val channel = "tuyu/media"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channel)
+                      .setMethodCallHandler { call, result ->
+                          if (call.method == "savePng") {
+                              try {
+                                  val bytes = call.argument<ByteArray>("bytes")
+                                  val name = call.argument<String>("name") ?: "tuyu_${System.currentTimeMillis()}"
+                                  if (bytes == null) {
+                                      result.error("NO_BYTES", "empty image", null)
+                                      return@setMethodCallHandler
+                                  }
+                                  val ok = saveToGallery(bytes, name)
+                                  result.success(if (ok) "ok" else "fail")
+                              } catch (e: Exception) {
+                                  result.error("SAVE_ERR", e.message, null)
+                              }
+                          } else {
+                              result.notImplemented()
+                          }
+                      }
+              }
+
+              private fun saveToGallery(bytes: ByteArray, name: String): Boolean {
+                  return try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          val values = ContentValues().apply {
+                              put(MediaStore.Images.Media.DISPLAY_NAME, name + ".png")
+                              put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                              put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Tuyu")
+                              put(MediaStore.Images.Media.IS_PENDING, 1)
+                          }
+                          val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                              ?: return false
+                          contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                          values.clear()
+                          values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                          contentResolver.update(uri, values, null, null)
+                          true
+                      } else {
+                          val dir = File(
+                              Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                              "Tuyu"
+                          )
+                          if (!dir.exists()) dir.mkdirs()
+                          FileOutputStream(File(dir, name + ".png")).use { it.write(bytes) }
+                          true
+                      }
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+          }
+          """
+          open('android/app/src/main/kotlin/com/tuyu/tuyu/MainActivity.kt', 'w', encoding='utf-8').write(kt)
+          print('MainActivity written')
+          PY
 
       - name: Patch manifest
         run: |
@@ -51,7 +143,7 @@ jobs:
           if 'usesCleartextTraffic' not in s:
               s = s.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
           open(p, 'w', encoding='utf-8').write(s)
-          print('patched')
+          print('manifest patched')
           PY
 
       - name: Deps
@@ -71,7 +163,12 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: 图玩 v1.0.${{ github.run_number }}
-          body: 自动构建的 debug 安装包
+          body: 离线模型版，抠图不再依赖外网
           files: out/tuyu.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: out/*.apk
