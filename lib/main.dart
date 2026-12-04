@@ -76,13 +76,9 @@ class _PlayPageState extends State<PlayPage> with WidgetsBindingObserver {
 
   Future<void> _boot() async {
     try {
-      final html = await rootBundle.loadString('assets/web/index.html');
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((HttpRequest req) async {
-        req.response.headers.contentType = ContentType.html;
-        req.response.headers.set('Cache-Control', 'no-store');
-        req.response.write(html);
-        await req.response.close();
+        await _serve(req);
       });
       _server = server;
       if (!mounted) return;
@@ -91,7 +87,66 @@ class _PlayPageState extends State<PlayPage> with WidgetsBindingObserver {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = '启动失败: $e');
+      setState(() => _error = '启动失败：$e');
+    }
+  }
+
+  // 把 assets/web 下的文件按路径对外提供：/index.html、/vendor/*.js、/ort/*.wasm…
+  static ContentType _mime(String path) {
+    final p = path.toLowerCase();
+    if (p.endsWith('.html')) return ContentType.html;
+    if (p.endsWith('.js') || p.endsWith('.mjs')) {
+      return ContentType('text', 'javascript', charset: 'utf-8');
+    }
+    if (p.endsWith('.wasm')) return ContentType('application', 'wasm');
+    if (p.endsWith('.json')) return ContentType.json;
+    return ContentType.binary;
+  }
+
+  Future<void> _serve(HttpRequest req) async {
+    final res = req.response;
+    try {
+      var path = Uri.decodeComponent(req.uri.path);
+      if (path.isEmpty || path == '/') path = '/index.html';
+      if (path.contains('..')) {
+        res.statusCode = HttpStatus.forbidden;
+        await res.close();
+        return;
+      }
+      final data = await rootBundle.load('assets/web$path');
+      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      res.headers.contentType = _mime(path);
+      res.headers.set('Cache-Control', 'max-age=86400');
+      res.headers.set('Accept-Ranges', 'bytes');
+
+      var start = 0;
+      var end = bytes.length - 1;
+      final range = req.headers.value(HttpHeaders.rangeHeader);
+      if (range != null && range.startsWith('bytes=')) {
+        final spec = range.substring(6).split('-');
+        final s = int.tryParse(spec[0]);
+        final e = spec.length > 1 ? int.tryParse(spec[1]) : null;
+        if (s != null) start = s;
+        if (e != null) end = e;
+        if (end >= bytes.length) end = bytes.length - 1;
+        if (start > end) {
+          res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          await res.close();
+          return;
+        }
+        res.statusCode = HttpStatus.partialContent;
+        res.headers.set('Content-Range', 'bytes $start-$end/${bytes.length}');
+      }
+      res.headers.contentLength = end - start + 1;
+      if (req.method != 'HEAD') {
+        res.add(bytes.sublist(start, end + 1));
+      }
+      await res.close();
+    } catch (e) {
+      try {
+        res.statusCode = HttpStatus.notFound;
+        await res.close();
+      } catch (_) {}
     }
   }
 
@@ -124,7 +179,9 @@ class _PlayPageState extends State<PlayPage> with WidgetsBindingObserver {
           displayZoomControls: false,
           transparentBackground: true,
           useHybridComposition: true,
+          useOnDownloadStart: false,
           cacheEnabled: true,
+          clearCache: false,
         ),
         onWebViewCreated: (controller) {
           _web = controller;

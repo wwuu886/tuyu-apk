@@ -18,3 +18,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/web/
+    - assets/web/vendor/
+    - assets/web/ort/
+    - assets/web/models/rmbg/
+    - assets/web/models/rmbg/onnx/
+    - assets/web/tfmodel/bodypix/
